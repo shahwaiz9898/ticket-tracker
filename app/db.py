@@ -62,11 +62,31 @@ def create_ticket(
     return dict(row)
 
 
-def list_tickets(db_path: Path) -> list[dict[str, Any]]:
-    """Return all tickets ordered newest first."""
+def list_tickets(
+    db_path: Path,
+    status: str | None = None,
+    priority: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return tickets ordered newest first, optionally filtered by status and/or priority."""
+    # Build the WHERE clause only from filters that were actually given.
+    # Values still go through `?` placeholders, so this is safe from SQL injection.
+    conditions: list[str] = []
+    params: list[str] = []
+    if status is not None:
+        conditions.append("status = ?")
+        params.append(status)
+    if priority is not None:
+        conditions.append("priority = ?")
+        params.append(priority)
+
+    query = "SELECT * FROM tickets"
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    query += " ORDER BY id DESC"
+
     with _connect(db_path) as conn:
         # `.fetchall()` reads all matching rows from the cursor into a list.
-        rows = conn.execute("SELECT * FROM tickets ORDER BY id DESC").fetchall()
+        rows = conn.execute(query, params).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -86,10 +106,30 @@ def update_ticket(
 ) -> dict[str, Any] | None:
     """Update status and/or priority for a ticket in SQLite.
 
-    Student TODO:
-    1. Call `get_ticket(db_path, ticket_id)`. If it is `None`, return `None`.
-    2. Keep the existing `status` or `priority` whenever the new argument is `None`.
-    3. Run a parameterized `UPDATE tickets SET status = ?, priority = ? WHERE id = ?`
-       query, commit, and return the updated row as a `dict`.
+    Any argument left as `None` keeps the ticket's current value.
+    Returns the updated ticket, or `None` if no ticket has that ID.
     """
-    raise NotImplementedError("TODO: implement update_ticket")
+    existing = get_ticket(db_path, ticket_id)
+    if existing is None:
+        return None
+
+    # `x if x is not None else y` means: use the new value if one was sent, otherwise keep the old one.
+    new_status = status if status is not None else existing["status"]
+    new_priority = priority if priority is not None else existing["priority"]
+
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE tickets SET status = ?, priority = ? WHERE id = ?",
+            (new_status, new_priority, ticket_id),
+        )
+        conn.commit()
+    return get_ticket(db_path, ticket_id)
+
+
+def delete_ticket(db_path: Path, ticket_id: int) -> bool:
+    """Delete a ticket by ID. Returns True if a row was deleted, False if the ID did not exist."""
+    with _connect(db_path) as conn:
+        cursor = conn.execute("DELETE FROM tickets WHERE id = ?", (ticket_id,))
+        conn.commit()
+    # `cursor.rowcount` is how many rows the DELETE removed (0 means the ID was not found).
+    return cursor.rowcount > 0
