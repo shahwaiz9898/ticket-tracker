@@ -49,7 +49,6 @@ def test_create_and_list_ticket(tmp_path: Path) -> None:
     assert items[0]["id"] == created["id"]
 
 
-@pytest.mark.skip(reason="Student TODO: implement PATCH /tickets/{ticket_id} and unskip this test")
 def test_update_ticket_status(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     created = client.post("/tickets", json={"title": "Update me"}).json()
@@ -59,15 +58,73 @@ def test_update_ticket_status(tmp_path: Path) -> None:
     assert resp.json()["status"] == "done"
 
 
-@pytest.mark.skip(reason="Student TODO: verify invalid priority returns HTTP 422 and unskip this test")
+def test_update_priority_keeps_status(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    created = client.post("/tickets", json={"title": "Change priority", "priority": "low"}).json()
+
+    resp = client.patch(f"/tickets/{created['id']}", json={"priority": "high"})
+    assert resp.status_code == 200
+    assert resp.json()["priority"] == "high"
+    # Status was not sent, so it must stay unchanged.
+    assert resp.json()["status"] == "open"
+
+
 def test_create_ticket_invalid_priority(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     resp = client.post("/tickets", json={"title": "Bad priority", "priority": "critical"})
     assert resp.status_code == 422
 
 
-@pytest.mark.skip(reason="Student TODO: implement 404 handling on PATCH and unskip this test")
+@pytest.mark.parametrize("title", ["", "   "])
+def test_create_ticket_blank_title(tmp_path: Path, title: str) -> None:
+    client = _make_client(tmp_path)
+    resp = client.post("/tickets", json={"title": title})
+    assert resp.status_code == 422
+
+
+def test_update_ticket_invalid_status(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    created = client.post("/tickets", json={"title": "Bad status"}).json()
+
+    resp = client.patch(f"/tickets/{created['id']}", json={"status": "finished"})
+    assert resp.status_code == 422
+
+
 def test_update_missing_ticket_returns_404(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     resp = client.patch("/tickets/9999", json={"status": "done"})
     assert resp.status_code == 404
+
+
+def test_filter_tickets_by_status_and_priority(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    first = client.post("/tickets", json={"title": "A", "priority": "high"}).json()
+    client.post("/tickets", json={"title": "B", "priority": "low"})
+    client.patch(f"/tickets/{first['id']}", json={"status": "done"})
+
+    done = client.get("/tickets", params={"status": "done"}).json()
+    assert [t["title"] for t in done] == ["A"]
+
+    low = client.get("/tickets", params={"priority": "low"}).json()
+    assert [t["title"] for t in low] == ["B"]
+
+
+def test_delete_ticket(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    created = client.post("/tickets", json={"title": "Delete me"}).json()
+
+    resp = client.delete(f"/tickets/{created['id']}")
+    assert resp.status_code == 204
+    assert client.get("/tickets").json() == []
+
+    # Deleting the same ticket again should now be a 404.
+    assert client.delete(f"/tickets/{created['id']}").status_code == 404
+
+
+def test_data_survives_restart(tmp_path: Path) -> None:
+    db_file = tmp_path / "persist.db"
+    TestClient(create_app(db_path=db_file)).post("/tickets", json={"title": "Still here"})
+
+    # A brand-new app pointing at the same file simulates restarting the server.
+    restarted = TestClient(create_app(db_path=db_file))
+    assert [t["title"] for t in restarted.get("/tickets").json()] == ["Still here"]
